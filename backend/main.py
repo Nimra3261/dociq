@@ -3,37 +3,47 @@ DOCIQ — RAG Document Intelligence Backend
 FastAPI + ChromaDB + Anthropic SDK
 
 Install:
-    pip install fastapi uvicorn chromadb anthropic python-multipart sentence-transformers
+    pip install -r requirements.txt
 
 Run:
     uvicorn main:app --reload --port 8000
 """
 
 import os
-import re
 import uuid
 from typing import List, Optional
 
 import anthropic
 import chromadb
+from chromadb.config import Settings
 from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+from chunking import chunk_text, extract_text
+
 # ── Config ────────────────────────────────────────────────────────────────────
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-CHUNK_SIZE = 400        # words per chunk
-CHUNK_OVERLAP = 80      # word overlap between chunks
-TOP_K = 3               # retrieved chunks per query
-MODEL = "claude-sonnet-4-20250514"
+CHROMA_DIR = os.getenv("CHROMA_DIR", "./chroma_data")
+CORS_ORIGINS = os.getenv(
+    "CORS_ORIGINS", "http://localhost:5173,http://localhost:3000"
+).split(",")
+TOP_K = 3                   # retrieved chunks per query
+MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
+MODEL = "claude-sonnet-5"
+
+if not ANTHROPIC_API_KEY:
+    raise RuntimeError(
+        "ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key."
+    )
 
 # ── Init ──────────────────────────────────────────────────────────────────────
-app = FastAPI(title="DOCIQ RAG API", version="1.0.0")
+app = FastAPI(title="DOCIQ RAG API", version="1.1.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=CORS_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -41,34 +51,32 @@ app.add_middleware(
 anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 embed_fn = SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
-chroma_client = chromadb.Client()
-collection = chroma_client.create_collection(
+chroma_client = chromadb.PersistentClient(
+    path=CHROMA_DIR, settings=Settings(anonymized_telemetry=False)
+)
+collection = chroma_client.get_or_create_collection(
     name="documents",
     embedding_function=embed_fn,
     metadata={"hnsw:space": "cosine"},
 )
 
-# In-memory document registry
-doc_registry: dict[str, dict] = {}
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def chunk_text(text: str, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> List[str]:
-    words = text.split()
-    chunks = []
-    i = 0
-    while i < len(words):
-        chunk = " ".join(words[i : i + size])
-        if chunk.strip():
-            chunks.append(chunk)
-        i += size - overlap
-    return chunks
+def _load_registry() -> dict[str, dict]:
+    """Rebuild the document registry from what's already persisted in Chroma."""
+    registry: dict[str, dict] = {}
+    existing = collection.get(include=["metadatas"])
+    for meta in existing["metadatas"] or []:
+        doc_id = meta["doc_id"]
+        entry = registry.setdefault(
+            doc_id, {"name": meta["doc_name"], "chunk_count": 0, "doc_id": doc_id}
+        )
+        entry["chunk_count"] += 1
+    return registry
 
 
-def clean_text(text: str) -> str:
-    text = re.sub(r"\s+", " ", text)
-    return text.strip()
+doc_registry: dict[str, dict] = _load_registry()
 
+# ── Prompt ────────────────────────────────────────────────────────────────────
 
 SYSTEM_PROMPT = """You are a precise document Q&A assistant powered by RAG (Retrieval-Augmented Generation).
 
@@ -104,7 +112,13 @@ async def upload_document(file: UploadFile = File(...)):
         raise HTTPException(status_code=400, detail="Only .txt, .md, .pdf files supported")
 
     content = await file.read()
-    text = clean_text(content.decode("utf-8", errors="ignore"))
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"File exceeds the {MAX_UPLOAD_BYTES // (1024 * 1024)} MB limit",
+        )
+
+    text = extract_text(file.filename, content)
     chunks = chunk_text(text)
 
     if not chunks:
@@ -162,12 +176,25 @@ def query_documents(req: QueryRequest):
 
     # Build where filter for specific docs if provided
     where = None
+    available = collection.count()
     if req.doc_ids:
         where = {"doc_id": {"$in": req.doc_ids}}
+        # n_results is applied after filtering, so bound it by the filtered
+        # subset — not the whole collection.
+        available = sum(
+            doc_registry[d]["chunk_count"] for d in req.doc_ids if d in doc_registry
+        )
+
+    if available == 0:
+        return QueryResponse(
+            answer="No relevant content found in the indexed documents.",
+            sources=[],
+            retrieved_chunks=[],
+        )
 
     results = collection.query(
         query_texts=[req.query],
-        n_results=min(TOP_K, collection.count()),
+        n_results=min(TOP_K, available),
         where=where,
         include=["documents", "metadatas", "distances"],
     )
@@ -187,20 +214,32 @@ def query_documents(req: QueryRequest):
     context = "\n\n---\n\n".join(context_parts)
     sources = list({m["doc_name"] for m in metadatas})
 
-    # Call Claude
-    response = anthropic_client.messages.create(
-        model=MODEL,
-        max_tokens=1000,
-        system=SYSTEM_PROMPT,
-        messages=[
-            {
-                "role": "user",
-                "content": f"Context:\n{context}\n\nQuestion: {req.query}",
-            }
-        ],
-    )
+    # Call Claude. Thinking is disabled deliberately: on Sonnet 5 it runs
+    # adaptively by default, and grounded extraction from retrieved context
+    # doesn't need it — it would just spend the output budget and add latency.
+    try:
+        response = anthropic_client.messages.create(
+            model=MODEL,
+            max_tokens=2048,
+            thinking={"type": "disabled"},
+            system=SYSTEM_PROMPT,
+            messages=[
+                {
+                    "role": "user",
+                    "content": f"Context:\n{context}\n\nQuestion: {req.query}",
+                }
+            ],
+        )
+    except anthropic.APIStatusError as exc:
+        raise HTTPException(
+            status_code=502, detail=f"Claude API error: {exc.message}"
+        ) from exc
+    except anthropic.APIConnectionError as exc:
+        raise HTTPException(
+            status_code=503, detail="Could not reach the Claude API"
+        ) from exc
 
-    answer = response.content[0].text
+    answer = next((b.text for b in response.content if b.type == "text"), "")
 
     retrieved = [
         {

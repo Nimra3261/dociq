@@ -20,6 +20,7 @@ dist/
 
 # ChromaDB local storage
 chroma_db/
+chroma_data/
 *.sqlite3
 
 # OS
@@ -30,3 +31,6 @@ Thumbs.db
 .vscode/
 .idea/
 *.swp
+
+# Build output
+frontend/dist/

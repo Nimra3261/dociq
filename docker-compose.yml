@@ -1,19 +1,25 @@
-version: "3.9"
-
 services:
   backend:
     build: ./backend
     ports:
       - "8000:8000"
     environment:
-      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:?set ANTHROPIC_API_KEY in .env}
+      - CHROMA_DIR=/data/chroma
+      - CORS_ORIGINS=http://localhost:5173
     volumes:
       - ./backend:/app
+      # Named volume so indexed documents survive `docker compose down`.
+      - chroma_data:/data/chroma
+      # Cache the embedding model between rebuilds (~90 MB otherwise re-fetched).
+      - hf_cache:/root/.cache/huggingface
     restart: unless-stopped
 
   frontend:
     image: node:20-alpine
     working_dir: /app
+    environment:
+      - VITE_API_BASE=http://localhost:8000
     volumes:
       - ./frontend:/app
     ports:
@@ -22,3 +28,7 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+volumes:
+  chroma_data:
+  hf_cache:
