@@ -1,0 +1,37 @@
+services:
+  - name: dociq-backend
+    type: web
+    runtime: python
+    plan: free
+    rootDir: backend
+    # sentence-transformers pulls torch as a dependency; installing the CPU-only
+    # wheel first keeps both the build and the running process well under the
+    # free tier's 512 MB RAM ceiling. Pip sees the pin already satisfied and
+    # skips reinstalling it when requirements.txt is processed.
+    buildCommand: >-
+      pip install --upgrade pip &&
+      pip install torch --index-url https://download.pytorch.org/whl/cpu &&
+      pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false # set in the Render dashboard — never committed
+      - key: CORS_ORIGINS
+        value: https://dociq-frontend.onrender.com
+      # CHROMA_DIR left at its default (./chroma_data). Free web services have
+      # an ephemeral filesystem — indexed documents reset on redeploy or after
+      # 15 minutes idle. Fine for a public demo (each visitor uploads their
+      # own file in one sitting); attach a paid persistent disk if that
+      # changes.
+
+  - name: dociq-frontend
+    type: web
+    runtime: static
+    plan: free
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: ./dist
+    envVars:
+      - key: VITE_API_BASE
+        value: https://dociq-backend.onrender.com

@@ -77,6 +77,19 @@ Tune and re-measure:
 python eval/eval_retrieval.py --chunk-size 100 --overlap 10 --top-k 5
 ```
 
+## Deploy
+
+`render.yaml` defines both services as a Render Blueprint — connect the repo on
+[Render](https://dashboard.render.com/blueprints), and it provisions the
+FastAPI backend and the static frontend build together. The only manual step
+is entering `ANTHROPIC_API_KEY` when prompted; it's deliberately excluded from
+the blueprint so it's never committed.
+
+Free-tier web services have an ephemeral filesystem — indexed documents reset
+after 15 minutes idle or on redeploy. That's expected for a public demo where
+each visitor uploads their own file in one sitting; a paid plan with an
+attached disk removes the limit if persistence across idle periods matters.
+
 ## Setup
 
 Requires Python 3.11+, Node 20+, and an [Anthropic API key](https://console.anthropic.com/).
