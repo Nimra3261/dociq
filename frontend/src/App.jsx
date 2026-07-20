@@ -1,52 +1,30 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import "./App.css";
 
-const CHUNK_SIZE = 400;
-const CHUNK_OVERLAP = 80;
-const TOP_K = 3;
+const API_BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
 
-function chunkText(text, size = CHUNK_SIZE, overlap = CHUNK_OVERLAP) {
-  const words = text.split(/\s+/);
-  const chunks = [];
-  let i = 0;
-  while (i < words.length) {
-    const chunk = words.slice(i, i + size).join(" ");
-    if (chunk.trim()) chunks.push(chunk);
-    i += size - overlap;
+async function api(path, options = {}) {
+  const res = await fetch(`${API_BASE}${path}`, options);
+  if (!res.ok) {
+    let detail = `Request failed (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body.detail) detail = body.detail;
+    } catch {
+      // non-JSON error body; keep the status-code message
+    }
+    throw new Error(detail);
   }
-  return chunks;
+  return res.json();
 }
-
-function sparseScore(query, chunk) {
-  const tokenize = (t) =>
-    t.toLowerCase().replace(/[^a-z0-9\s]/g, " ").split(/\s+/).filter(Boolean);
-  const qWords = tokenize(query);
-  const cWords = new Set(tokenize(chunk));
-  const matches = qWords.filter((w) => cWords.has(w)).length;
-  return matches / (qWords.length + 1);
-}
-
-function retrieveChunks(query, docs, topK = TOP_K) {
-  const all = [];
-  docs.forEach((doc) => {
-    doc.chunks.forEach((chunk) => {
-      all.push({ chunk, docName: doc.name, score: sparseScore(query, chunk) });
-    });
-  });
-  return all.sort((a, b) => b.score - a.score).slice(0, topK);
-}
-
-const SYSTEM_PROMPT = `You are a precise document Q&A assistant powered by RAG (Retrieval-Augmented Generation).
-Answer ONLY using the provided context chunks. If the answer is not in the context, say "I don't have enough context to answer that."
-Be concise, accurate, and cite naturally. Do not mention "chunks" — speak as if you read the document.`;
 
 export default function App() {
   const [docs, setDocs] = useState([]);
-  const [activeDoc, setActiveDoc] = useState(null);
+  const [activeDocs, setActiveDocs] = useState([]);
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
-  const [status, setStatus] = useState("ready");
+  const [status, setStatus] = useState("connecting...");
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -54,30 +32,74 @@ export default function App() {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages]);
 
-  const totalChunks = docs.reduce((s, d) => s + d.chunks.length, 0);
+  const refreshDocs = useCallback(async () => {
+    const data = await api("/documents");
+    setDocs(data.documents);
+    return data.documents;
+  }, []);
+
+  // Load whatever the backend already has indexed. Documents survive restarts,
+  // so a fresh page load should show them rather than starting empty.
+  useEffect(() => {
+    (async () => {
+      try {
+        await api("/health");
+        await refreshDocs();
+        setStatus("ready");
+      } catch (err) {
+        setStatus(`backend unreachable — is it running on ${API_BASE}?`);
+      }
+    })();
+  }, [refreshDocs]);
+
+  const totalChunks = docs.reduce((s, d) => s + d.chunk_count, 0);
 
   const ingestFile = async (file) => {
-    const text = await file.text();
-    const chunks = chunkText(text);
-    const doc = { name: file.name, text, chunks };
-    setDocs((prev) => [...prev, doc]);
-    setActiveDoc(doc.name);
-    setStatus("ready");
+    setStatus(`indexing ${file.name}...`);
+    const form = new FormData();
+    form.append("file", file);
+    try {
+      await api("/upload", { method: "POST", body: form });
+      await refreshDocs();
+      setStatus("ready");
+    } catch (err) {
+      setStatus(`upload failed: ${err.message}`);
+    }
   };
 
-  const handleUpload = (e) => {
-    [...e.target.files].forEach(ingestFile);
+  const handleFiles = async (fileList) => {
+    for (const file of [...fileList]) {
+      await ingestFile(file);
+    }
+  };
+
+  const handleUpload = async (e) => {
+    const files = e.target.files;
     e.target.value = "";
+    await handleFiles(files);
   };
 
-  const handleDrop = (e) => {
+  const handleDrop = async (e) => {
     e.preventDefault();
-    [...e.target.files || e.dataTransfer.files].forEach(ingestFile);
+    await handleFiles(e.dataTransfer.files);
   };
 
-  const removeDoc = (name) => {
-    setDocs((prev) => prev.filter((d) => d.name !== name));
-    if (activeDoc === name) setActiveDoc(null);
+  const removeDoc = async (docId) => {
+    try {
+      await api(`/documents/${docId}`, { method: "DELETE" });
+      setActiveDocs((prev) => prev.filter((id) => id !== docId));
+      await refreshDocs();
+    } catch (err) {
+      setStatus(`delete failed: ${err.message}`);
+    }
+  };
+
+  // Empty selection means "search everything" — the backend treats a null
+  // doc_ids as unfiltered.
+  const toggleDoc = (docId) => {
+    setActiveDocs((prev) =>
+      prev.includes(docId) ? prev.filter((id) => id !== docId) : [...prev, docId]
+    );
   };
 
   const sendMessage = async () => {
@@ -86,52 +108,35 @@ export default function App() {
     setInput("");
     setMessages((prev) => [...prev, { role: "user", content: query }]);
     setLoading(true);
-    setStatus("retrieving chunks...");
+    setStatus("retrieving and generating...");
 
-    const topChunks = retrieveChunks(query, docs);
-    const context = topChunks
-      .map((c, i) => `[Source ${i + 1} — "${c.docName}"]:\n${c.chunk}`)
-      .join("\n\n---\n\n");
-    const sources = [...new Set(topChunks.map((c) => c.docName))];
-
-    setStatus("generating response...");
     try {
-      const res = await fetch("https://api.anthropic.com/v1/messages", {
+      const data = await api("/query", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: "claude-sonnet-4-20250514",
-          max_tokens: 1000,
-          system: SYSTEM_PROMPT,
-          messages: [
-            {
-              role: "user",
-              content: `Context:\n${context}\n\nQuestion: ${query}`,
-            },
-          ],
+          query,
+          doc_ids: activeDocs.length > 0 ? activeDocs : null,
         }),
       });
-      const data = await res.json();
-      const answer =
-        data.content?.find((b) => b.type === "text")?.text ||
-        "No response generated.";
       setMessages((prev) => [
         ...prev,
         {
           role: "assistant",
-          content: answer,
-          sources,
-          topChunk: topChunks[0]?.chunk.slice(0, 120) + "...",
+          content: data.answer,
+          sources: data.sources,
+          chunks: data.retrieved_chunks,
         },
       ]);
+      setStatus("ready");
     } catch (err) {
       setMessages((prev) => [
         ...prev,
-        { role: "assistant", content: `API Error: ${err.message}`, sources: [] },
+        { role: "assistant", content: `Error: ${err.message}`, sources: [] },
       ]);
+      setStatus("ready");
     }
     setLoading(false);
-    setStatus("ready");
   };
 
   return (
@@ -139,7 +144,7 @@ export default function App() {
       <aside className="sidebar">
         <div className="sidebar-header">
           <span className="logo">DOCIQ</span>
-          <span className="badge">RAG · v1.0</span>
+          <span className="badge">RAG · v1.1</span>
         </div>
 
         <div
@@ -149,12 +154,12 @@ export default function App() {
           onDragOver={(e) => e.preventDefault()}
         >
           <span className="upload-icon">⬆</span>
-          <p>Drop .txt or .md files</p>
+          <p>Drop .txt, .md or .pdf files</p>
           <small>or click to upload</small>
           <input
             ref={fileInputRef}
             type="file"
-            accept=".txt,.md"
+            accept=".txt,.md,.pdf"
             multiple
             onChange={handleUpload}
             style={{ display: "none" }}
@@ -164,16 +169,19 @@ export default function App() {
         <div className="doc-list">
           {docs.map((doc) => (
             <div
-              key={doc.name}
-              className={`doc-item ${activeDoc === doc.name ? "active" : ""}`}
-              onClick={() => setActiveDoc(doc.name)}
+              key={doc.doc_id}
+              className={`doc-item ${activeDocs.includes(doc.doc_id) ? "active" : ""}`}
+              onClick={() => toggleDoc(doc.doc_id)}
             >
               <span className="doc-icon">📄</span>
               <span className="doc-name">{doc.name}</span>
-              <span className="doc-chunks">{doc.chunks.length}</span>
+              <span className="doc-chunks">{doc.chunk_count}</span>
               <button
                 className="doc-remove"
-                onClick={(e) => { e.stopPropagation(); removeDoc(doc.name); }}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  removeDoc(doc.doc_id);
+                }}
               >
                 ×
               </button>
@@ -183,7 +191,9 @@ export default function App() {
 
         {docs.length > 0 && (
           <div className="chunk-info">
-            <span>{docs.length} doc{docs.length > 1 ? "s" : ""}</span>
+            <span>
+              {docs.length} doc{docs.length > 1 ? "s" : ""}
+            </span>
             <span>{totalChunks} chunks indexed</span>
           </div>
         )}
@@ -191,9 +201,13 @@ export default function App() {
 
       <main className="chat">
         <div className="chat-header">
-          <span className="model-tag">claude-sonnet-4</span>
+          <span className="model-tag">claude-sonnet-5</span>
           <span className="context-tag">
-            {docs.length === 0 ? "no docs loaded" : `${totalChunks} chunks in context`}
+            {docs.length === 0
+              ? "no docs loaded"
+              : activeDocs.length > 0
+                ? `filtered to ${activeDocs.length} doc${activeDocs.length > 1 ? "s" : ""}`
+                : `searching all ${totalChunks} chunks`}
           </span>
           <span className="status">{status}</span>
         </div>
@@ -202,7 +216,10 @@ export default function App() {
           {messages.length === 0 && (
             <div className="empty">
               <p>Upload a document to begin.</p>
-              <p>Your questions are answered using only indexed content — no hallucination.</p>
+              <p>
+                Answers are grounded in your indexed content, retrieved by
+                semantic similarity.
+              </p>
             </div>
           )}
           {messages.map((msg, i) => (
@@ -213,13 +230,17 @@ export default function App() {
                 {msg.sources?.length > 0 && (
                   <div className="sources">
                     {msg.sources.map((s) => (
-                      <span key={s} className="source-chip">📄 {s}</span>
+                      <span key={s} className="source-chip">
+                        📄 {s}
+                      </span>
                     ))}
                   </div>
                 )}
-                {msg.topChunk && (
-                  <div className="chunk-preview">↳ {msg.topChunk}</div>
-                )}
+                {msg.chunks?.map((c, j) => (
+                  <div key={j} className="chunk-preview">
+                    ↳ [{c.similarity}] {c.chunk}
+                  </div>
+                ))}
               </div>
             </div>
           ))}
@@ -228,7 +249,9 @@ export default function App() {
               <div className="avatar">AI</div>
               <div className="bubble">
                 <div className="thinking">
-                  <span /><span /><span />
+                  <span />
+                  <span />
+                  <span />
                 </div>
               </div>
             </div>
