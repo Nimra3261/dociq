@@ -1,5 +1,7 @@
 # DOCIQ — RAG Document Intelligence
 
+[![CI](https://github.com/Nimra3261/dociq/actions/workflows/ci.yml/badge.svg)](https://github.com/Nimra3261/dociq/actions/workflows/ci.yml)
+
 Upload documents, ask questions, get answers grounded in what you uploaded —
 with the retrieved passages and their similarity scores shown next to every
 answer, so you can check the model's work.
