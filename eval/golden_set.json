@@ -1,0 +1,69 @@
+{
+  "description": "Golden set for measuring DOCIQ retrieval quality. Each case pairs a question with a phrase that must appear in a correctly retrieved chunk. Questions deliberately avoid reusing the answer's vocabulary, so lexical overlap alone will not score well.",
+  "corpus": [
+    {
+      "id": "solar",
+      "text": "Photovoltaic panels convert sunlight directly into electricity using semiconducting silicon cells. A typical residential installation in a temperate climate produces between 3,500 and 5,000 kilowatt-hours per year. Panel efficiency degrades by roughly 0.5 percent annually, so a twenty-five year warranty usually guarantees at least 80 percent of original output."
+    },
+    {
+      "id": "wind",
+      "text": "Modern horizontal-axis turbines begin generating at wind speeds near 3 metres per second and reach rated power around 12 metres per second. Above 25 metres per second they feather their blades and shut down to avoid structural damage. Offshore installations achieve higher capacity factors than onshore ones because wind over open water is steadier and less turbulent."
+    },
+    {
+      "id": "battery",
+      "text": "Grid-scale lithium iron phosphate storage trades energy density for cycle life, commonly surviving more than six thousand full charge cycles before dropping to 80 percent capacity. These installations smooth the mismatch between generation and demand, discharging during evening peaks after solar output has fallen away."
+    },
+    {
+      "id": "hydro",
+      "text": "Pumped-storage facilities move water uphill into an upper reservoir when power is cheap and release it through turbines when demand spikes. Round-trip efficiency sits between 70 and 85 percent. Because the response time is measured in tens of seconds, these plants are valuable for stabilising grid frequency."
+    },
+    {
+      "id": "geothermal",
+      "text": "Enhanced geothermal systems fracture hot dry rock several kilometres underground and circulate fluid through the resulting network. Unlike wind and solar, output is continuous and unaffected by weather, giving a capacity factor above 90 percent. The principal barrier is the cost and risk of deep drilling."
+    }
+  ],
+  "cases": [
+    {
+      "question": "How do plants of the electrical kind turn daylight into power?",
+      "expect_doc": "solar",
+      "note": "no lexical overlap with 'photovoltaic' or 'sunlight into electricity'"
+    },
+    {
+      "question": "At what point does a turbine stop spinning to protect itself?",
+      "expect_doc": "wind",
+      "note": "'feather their blades and shut down' — question uses none of those words"
+    },
+    {
+      "question": "Which technology handles the evening demand spike once the sun goes down?",
+      "expect_doc": "battery"
+    },
+    {
+      "question": "What stores energy by lifting water to a higher elevation?",
+      "expect_doc": "hydro"
+    },
+    {
+      "question": "Which renewable source keeps producing regardless of the weather?",
+      "expect_doc": "geothermal"
+    },
+    {
+      "question": "How much does panel output fall off each year?",
+      "expect_doc": "solar"
+    },
+    {
+      "question": "Why is putting turbines out at sea more productive?",
+      "expect_doc": "wind"
+    },
+    {
+      "question": "How many charge cycles before capacity drops to eighty percent?",
+      "expect_doc": "battery"
+    },
+    {
+      "question": "What fraction of energy survives a round trip through the system?",
+      "expect_doc": "hydro"
+    },
+    {
+      "question": "What makes deep underground heat expensive to exploit?",
+      "expect_doc": "geothermal"
+    }
+  ]
+}

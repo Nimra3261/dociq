@@ -1,160 +1,193 @@
 # DOCIQ — RAG Document Intelligence
 
-> A production-grade Retrieval-Augmented Generation (RAG) application built with React, FastAPI, ChromaDB, and Claude.
+Upload documents, ask questions, get answers grounded in what you uploaded —
+with the retrieved passages and their similarity scores shown next to every
+answer, so you can check the model's work.
 
-![RAG Architecture](docs/architecture.png)
-
-## What This Is
-
-DOCIQ lets users upload documents and ask questions about them. Instead of relying on LLM training data, answers are grounded exclusively in the uploaded content — eliminating hallucination and enabling verifiable, source-cited responses.
-
-This project demonstrates the #1 most in-demand AI engineering skill in 2026: **production RAG systems**.
+React · FastAPI · ChromaDB · sentence-transformers · Claude
 
 ---
 
-## Architecture
+## How it works
 
 ```
-User Query
-    │
-    ▼
-┌─────────────────────────────────────────┐
-│              React Frontend             │
-│  Document upload · Chat UI · Sources   │
-└────────────────────┬────────────────────┘
-                     │ HTTP
-                     ▼
-┌─────────────────────────────────────────┐
-│           FastAPI Backend               │
-│                                         │
-│  1. Chunk text (400w, 20% overlap)      │
-│  2. Embed via sentence-transformers     │
-│  3. Store in ChromaDB (cosine sim)      │
-│  4. Retrieve top-K at query time        │
-│  5. Inject context → Claude API         │
-└─────────────────────────────────────────┘
+Browser                    FastAPI backend                     Claude
+   │                             │                                │
+   ├── POST /upload ────────────▶│ extract text (pypdf for PDFs)  │
+   │                             │ chunk: 400 words, 20% overlap  │
+   │                             │ embed: all-MiniLM-L6-v2        │
+   │                             │ store: ChromaDB (cosine)       │
+   │                             │                                │
+   ├── POST /query ─────────────▶│ embed query                    │
+   │                             │ retrieve top-3 by similarity   │
+   │                             │ build grounded prompt ────────▶│
+   │◀── answer + sources + ──────│◀───────────────────────────────┤
+        retrieved chunks
 ```
 
-## Key Technical Decisions
+The browser never calls the Claude API directly — the API key stays on the
+server. Retrieval is semantic (embedding similarity), not keyword matching, so
+a question phrased in different words than the source still finds the right
+passage.
 
-| Decision | Choice | Rationale |
-|---|---|---|
-| Chunk size | 400 words / 80 overlap | Balances precision vs. context richness |
-| Embeddings | `all-MiniLM-L6-v2` | Fast, accurate, runs locally |
-| Vector store | ChromaDB | Zero-config, cosine similarity, production-ready |
-| Generation | Claude Sonnet 4 | Best reasoning quality for grounded Q&A |
-| Retrieval | Dense (semantic) | Outperforms BM25 on paraphrased queries |
+## Retrieval evaluation
 
----
+Retrieval is the half of RAG that decides whether a correct answer is even
+possible: if the right chunk never reaches the model, no prompt recovers it. So
+it's measured on its own, against a golden set of questions deliberately worded
+to share no vocabulary with their answers.
 
-## Stack
-
-**Frontend:** React 18 · Vite · CSS Modules  
-**Backend:** FastAPI · ChromaDB · sentence-transformers · Anthropic SDK  
-**Infrastructure:** Docker · Docker Compose  
-**AI:** Claude claude-sonnet-4-20250514 via Anthropic API
-
----
-
-## Getting Started
-
-### Prerequisites
-- [Docker](https://docs.docker.com/get-docker/) & Docker Compose
-- [Anthropic API key](https://console.anthropic.com/)
-
-### 1. Clone
 ```bash
-git clone https://github.com/YOUR_USERNAME/dociq.git
-cd dociq
+python eval/eval_retrieval.py
 ```
 
-### 2. Configure
-```bash
-cp .env.example .env
-# Edit .env and add your ANTHROPIC_API_KEY
+```
+DOCIQ retrieval eval: 10 questions over 9 chunks
+
+  [PASS] How do plants of the electrical kind turn daylight into po rank 1
+  [PASS] At what point does a turbine stop spinning to protect itse rank 1
+  [near] Which technology handles the evening demand spike once the rank 2
+  [PASS] What stores energy by lifting water to a higher elevation? rank 1
+  [MISS] Which renewable source keeps producing regardless of the w not in top 3
+  [PASS] How much does panel output fall off each year?             rank 1
+  [PASS] Why is putting turbines out at sea more productive?        rank 1
+  [PASS] How many charge cycles before capacity drops to eighty per rank 1
+  [PASS] What fraction of energy survives a round trip through the  rank 1
+  [PASS] What makes deep underground heat expensive to exploit?     rank 1
+
+  hit@1 80%    hit@3 90%    MRR 0.850
 ```
 
-### 3. Run
+`hit@1` is how often the top result is correct, `hit@3` whether it reaches the
+model at all, and MRR the mean reciprocal rank. The script exits non-zero below
+a configurable `hit@3` threshold, so a regression in chunking or embedding
+fails CI instead of quietly degrading answers.
+
+The one miss is instructive and left in deliberately. *"Which renewable source
+keeps producing regardless of the weather?"* should match the geothermal
+passage, which says output is "continuous and unaffected by weather" — but the
+passage names wind and solar explicitly, so the embedding pulls toward those
+documents instead. That's a chunking problem, not a model problem: the
+distinguishing claim and the distracting comparison sit in the same chunk. It's
+exactly the kind of failure the eval exists to surface.
+
+Tune and re-measure:
+
 ```bash
-docker-compose up --build
+python eval/eval_retrieval.py --chunk-size 100 --overlap 10 --top-k 5
 ```
 
-Open [http://localhost:5173](http://localhost:5173)
+## Setup
 
----
+Requires Python 3.11+, Node 20+, and an [Anthropic API key](https://console.anthropic.com/).
 
-### Manual Setup (no Docker)
-
-**Backend**
 ```bash
+cp .env.example .env      # then add your key to .env
+```
+
+### Docker
+
+```bash
+docker compose up --build
+```
+
+Frontend at http://localhost:5173, API at http://localhost:8000.
+
+### Manual
+
+```bash
+# Backend
 cd backend
-python -m venv venv && source venv/bin/activate
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
-export ANTHROPIC_API_KEY=your_key_here
 uvicorn main:app --reload --port 8000
-```
 
-**Frontend**
-```bash
+# Frontend (separate terminal)
 cd frontend
 npm install
 npm run dev
 ```
 
----
+The first backend start downloads the embedding model (~90 MB).
 
-## API Reference
+## API
 
-| Method | Endpoint | Description |
-|---|---|---|
-| `GET` | `/health` | Health check + doc count |
-| `POST` | `/upload` | Ingest a document (multipart) |
-| `GET` | `/documents` | List all indexed documents |
-| `DELETE` | `/documents/{id}` | Remove a document |
-| `POST` | `/query` | RAG query → grounded answer |
+Interactive docs at http://localhost:8000/docs.
 
-### Example Query
+| Method   | Endpoint              | Purpose                                       |
+| -------- | --------------------- | --------------------------------------------- |
+| `GET`    | `/health`             | Liveness plus indexed-document count          |
+| `POST`   | `/upload`             | Ingest a `.txt`, `.md`, or `.pdf` (max 10 MB) |
+| `GET`    | `/documents`          | List indexed documents                        |
+| `DELETE` | `/documents/{doc_id}` | Remove a document and its chunks              |
+| `POST`   | `/query`              | Ask a question; optional `doc_ids` filter     |
+
 ```bash
+curl -F "file=@notes.pdf" http://localhost:8000/upload
+
 curl -X POST http://localhost:8000/query \
   -H "Content-Type: application/json" \
-  -d '{"query": "What are the main chunking strategies?"}'
+  -d '{"query": "What were the Q3 findings?"}'
 ```
 
-Response:
 ```json
 {
-  "answer": "The document describes two primary chunking strategies...",
-  "sources": ["rag-overview.md"],
+  "answer": "Revenue grew 12% year over year, driven by...",
+  "sources": ["q3-report.pdf"],
   "retrieved_chunks": [
-    { "chunk": "Chunk size is a critical hyperparameter...", "doc_name": "rag-overview.md", "similarity": 0.91 }
+    { "chunk": "Quarterly revenue grew by twelve...", "doc_name": "q3-report.pdf", "similarity": 0.87 }
   ]
 }
 ```
 
----
+## Tests
 
-## Production Roadmap
+```bash
+cd backend && pytest
+```
 
-- [ ] Hybrid search (BM25 + dense retrieval)
-- [ ] Query rewriting for better recall
-- [ ] RAGAS evaluation metrics (faithfulness, relevance)
-- [ ] Persistent ChromaDB (Docker volume)
-- [ ] Multi-tenant support with auth
-- [ ] Streaming responses via SSE
-- [ ] PDF parsing with `pdfplumber`
+Chunking and text extraction are tested in isolation. The API tests run real
+retrieval against a temporary ChromaDB store with only the Claude call stubbed,
+so retrieval behaviour is genuinely exercised rather than mocked away.
 
----
+## Configuration
 
-## Why This Project Matters
+| Variable            | Default                                       | Purpose                                     |
+| ------------------- | --------------------------------------------- | ------------------------------------------- |
+| `ANTHROPIC_API_KEY` | —                                             | Required; the server won't start without it |
+| `CHROMA_DIR`        | `./chroma_data`                               | Where vectors persist                       |
+| `CORS_ORIGINS`      | `http://localhost:5173,http://localhost:3000` | Comma-separated allowed origins             |
+| `VITE_API_BASE`     | `http://localhost:8000`                       | Backend URL the frontend calls              |
 
-RAG is the dominant pattern for enterprise AI in 2026. This project demonstrates:
+## Design notes
 
-- **Retrieval engineering** — chunking strategy, embedding selection, similarity search
-- **LLM grounding** — preventing hallucination via system prompt constraints
-- **Full-stack AI** — end-to-end from file upload to cited answer
-- **Production thinking** — Docker, env config, error handling, typed API
+**Chunk size — 400 words, 20% overlap.** Large enough to keep a complete idea
+intact, small enough that a retrieved chunk is mostly signal. The overlap stops
+a sentence spanning a boundary from being lost to both neighbours.
 
----
+**Cosine over Euclidean distance.** Sentence embeddings encode meaning in
+direction rather than magnitude, so angle is the metric that matters.
+
+**Thinking disabled on the generation call.** Answering from supplied context
+is extraction, not reasoning — thinking tokens would add latency and cost
+without improving grounding.
+
+**Persistent Chroma, registry rebuilt on boot.** Documents survive restarts;
+the in-process registry is reconstructed from stored metadata rather than being
+treated as the source of truth.
+
+## Limitations
+
+- Scanned/image-only PDFs are rejected rather than OCR'd.
+- No authentication — intended for local and demo use, not multi-tenant deployment.
+- The golden set is small (10 questions); it catches regressions, it doesn't
+  establish absolute quality.
+
+## Possible extensions
+
+- Hybrid retrieval (BM25 + dense) and query rewriting
+- Streaming responses via SSE
+- Faithfulness scoring on the generation step, not just retrieval
 
 ## License
 
