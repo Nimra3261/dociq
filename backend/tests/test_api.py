@@ -17,7 +17,10 @@ class TestHealth:
     def test_reports_ok_and_document_count(self, client):
         res = client.get("/health")
         assert res.status_code == 200
-        assert res.json() == {"status": "ok", "docs_indexed": 0}
+        body = res.json()
+        assert body["status"] == "ok"
+        assert body["docs_indexed"] == 0
+        assert body["model"]  # the frontend shows which model is answering
 
 
 class TestUpload:

@@ -74,7 +74,7 @@ SYSTEM_PROMPT = """You are a precise document Q&A assistant powered by RAG (Retr
 Rules:
 1. Answer ONLY using the provided context. Do NOT use prior knowledge.
 2. If the answer is not in the context, say: "I don't have enough context to answer that."
-3. Be concise and cite the source document naturally in your answer.
+3. Be concise. Name the source document by its file name in plain words (for example: "According to energy.pdf, ..."). Never write "Source 1", numbered references, or brackets.
 4. Never mention "chunks", "context", or internal RAG mechanics in your response.
 """
 
@@ -93,7 +93,7 @@ class QueryResponse(BaseModel):
 
 @app.get("/health")
 def health():
-    return {"status": "ok", "docs_indexed": len(doc_registry)}
+    return {"status": "ok", "docs_indexed": len(doc_registry), "model": llm.MODEL}
 
 
 @app.post("/upload")
