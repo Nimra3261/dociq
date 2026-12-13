@@ -1,6 +1,6 @@
 """End-to-end API tests.
 
-Retrieval runs for real against a temporary Chroma store; only the Claude call
+Retrieval runs for real against a temporary Chroma store; only the LLM call
 is stubbed (see conftest). These assert the contract the frontend depends on.
 """
 
@@ -148,3 +148,20 @@ class TestPersistence:
 
         assert [d["name"] for d in rebuilt.values()] == ["persisted.txt"]
         assert next(iter(rebuilt.values()))["chunk_count"] >= 1
+
+
+class TestLLMFailures:
+    def test_provider_errors_pass_their_status_through(self, client, monkeypatch):
+        import llm
+        import main
+
+        _upload(client, "a.txt", "Solar panels convert sunlight into electricity.")
+
+        def rate_limited(system, user):
+            raise llm.LLMError(429, "usage limit reached")
+
+        monkeypatch.setattr(main.llm, "generate", rate_limited)
+        r = client.post("/query", json={"query": "What do solar panels do?"})
+
+        assert r.status_code == 429
+        assert r.json()["detail"] == "usage limit reached"

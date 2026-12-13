@@ -6,7 +6,7 @@ Upload documents, ask questions, get answers grounded in what you uploaded —
 with the retrieved passages and their similarity scores shown next to every
 answer, so you can check the model's work.
 
-React · FastAPI · ChromaDB · sentence-transformers · Claude
+React · FastAPI · ChromaDB · sentence-transformers · Claude (or Groq)
 
 ---
 
@@ -84,7 +84,7 @@ python eval/eval_retrieval.py --chunk-size 100 --overlap 10 --top-k 5
 `render.yaml` defines both services as a Render Blueprint — connect the repo on
 [Render](https://dashboard.render.com/blueprints), and it provisions the
 FastAPI backend and the static frontend build together. The only manual step
-is entering `ANTHROPIC_API_KEY` when prompted; it's deliberately excluded from
+is entering the provider's API key (`ANTHROPIC_API_KEY`, or `GROQ_API_KEY` with `LLM_PROVIDER=groq`); it's deliberately excluded from
 the blueprint so it's never committed.
 
 Free-tier web services have an ephemeral filesystem — indexed documents reset
@@ -94,10 +94,13 @@ attached disk removes the limit if persistence across idle periods matters.
 
 ## Setup
 
-Requires Python 3.11+, Node 20+, and an [Anthropic API key](https://console.anthropic.com/).
+Requires Python 3.11+, Node 20+, and an API key for one LLM provider:
+an [Anthropic key](https://console.anthropic.com/) (default), or a free
+[Groq key](https://console.groq.com/) with `LLM_PROVIDER=groq`. Retrieval runs
+locally either way; only the final answer comes from the provider.
 
 ```bash
-cp .env.example .env      # then add your key to .env
+cp .env.example .env      # then set LLM_PROVIDER and the matching key in .env
 ```
 
 ### Docker

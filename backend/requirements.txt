@@ -1,6 +1,7 @@
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
 anthropic>=0.69.0
+groq>=0.30.0
 chromadb==0.5.15
 sentence-transformers==3.1.1
 python-multipart==0.0.9
