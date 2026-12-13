@@ -25,6 +25,7 @@ export default function App() {
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState("connecting...");
+  const [model, setModel] = useState("");
   const messagesEndRef = useRef(null);
   const fileInputRef = useRef(null);
 
@@ -43,7 +44,8 @@ export default function App() {
   useEffect(() => {
     (async () => {
       try {
-        await api("/health");
+        const health = await api("/health");
+        setModel(health.model);
         await refreshDocs();
         setStatus("ready");
       } catch (err) {
@@ -201,7 +203,7 @@ export default function App() {
 
       <main className="chat">
         <div className="chat-header">
-          <span className="model-tag">claude-sonnet-5</span>
+          <span className="model-tag">{model}</span>
           <span className="context-tag">
             {docs.length === 0
               ? "no docs loaded"
