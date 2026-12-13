@@ -76,7 +76,9 @@ export default function App() {
   };
 
   const handleUpload = async (e) => {
-    const files = e.target.files;
+    // Copy first: the input's FileList is live, so clearing the input below
+    // would empty it before the files are read.
+    const files = [...e.target.files];
     e.target.value = "";
     await handleFiles(files);
   };
