@@ -20,7 +20,7 @@ os.environ["CHROMA_DIR"] = tempfile.mkdtemp(prefix="dociq-test-chroma-")
 
 @pytest.fixture
 def client(monkeypatch):
-    """TestClient with the Claude call stubbed out.
+    """TestClient with the LLM call stubbed out.
 
     Retrieval runs for real against a temp Chroma store — that's the part worth
     testing. Only the paid API call is faked.
@@ -29,18 +29,7 @@ def client(monkeypatch):
 
     import main
 
-    class _TextBlock:
-        type = "text"
-        text = "Stubbed grounded answer."
-
-    class _Response:
-        content = [_TextBlock()]
-
-    monkeypatch.setattr(
-        main.anthropic_client.messages,
-        "create",
-        lambda **kwargs: _Response(),
-    )
+    monkeypatch.setattr(main.llm, "generate", lambda system, user: "Stubbed grounded answer.")
 
     with TestClient(main.app) as c:
         yield c

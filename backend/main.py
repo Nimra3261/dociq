@@ -1,6 +1,6 @@
 """
 DOCIQ — RAG Document Intelligence Backend
-FastAPI + ChromaDB + Anthropic SDK
+FastAPI + ChromaDB + Claude (or Groq)
 
 Install:
     pip install -r requirements.txt
@@ -13,7 +13,6 @@ import os
 import uuid
 from typing import List, Optional
 
-import anthropic
 import chromadb
 from chromadb.config import Settings
 from chromadb.utils.embedding_functions import SentenceTransformerEmbeddingFunction
@@ -21,22 +20,16 @@ from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
+import llm
 from chunking import chunk_text, extract_text
 
 # ── Config ────────────────────────────────────────────────────────────────────
-ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
 CHROMA_DIR = os.getenv("CHROMA_DIR", "./chroma_data")
 CORS_ORIGINS = os.getenv(
     "CORS_ORIGINS", "http://localhost:5173,http://localhost:3000"
 ).split(",")
 TOP_K = 3                   # retrieved chunks per query
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MB
-MODEL = "claude-sonnet-5"
-
-if not ANTHROPIC_API_KEY:
-    raise RuntimeError(
-        "ANTHROPIC_API_KEY is not set. Copy .env.example to .env and add your key."
-    )
 
 # ── Init ──────────────────────────────────────────────────────────────────────
 app = FastAPI(title="DOCIQ RAG API", version="1.1.0")
@@ -47,8 +40,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-anthropic_client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 embed_fn = SentenceTransformerEmbeddingFunction(model_name="all-MiniLM-L6-v2")
 chroma_client = chromadb.PersistentClient(
@@ -168,7 +159,7 @@ def delete_document(doc_id: str):
 
 @app.post("/query", response_model=QueryResponse)
 def query_documents(req: QueryRequest):
-    """Retrieve top-K chunks and generate a grounded answer via Claude."""
+    """Retrieve top-K chunks and generate a grounded answer with the configured LLM."""
     if not req.query.strip():
         raise HTTPException(status_code=400, detail="Query cannot be empty")
     if not doc_registry:
@@ -214,32 +205,12 @@ def query_documents(req: QueryRequest):
     context = "\n\n---\n\n".join(context_parts)
     sources = list({m["doc_name"] for m in metadatas})
 
-    # Call Claude. Thinking is disabled deliberately: on Sonnet 5 it runs
-    # adaptively by default, and grounded extraction from retrieved context
-    # doesn't need it — it would just spend the output budget and add latency.
     try:
-        response = anthropic_client.messages.create(
-            model=MODEL,
-            max_tokens=2048,
-            thinking={"type": "disabled"},
-            system=SYSTEM_PROMPT,
-            messages=[
-                {
-                    "role": "user",
-                    "content": f"Context:\n{context}\n\nQuestion: {req.query}",
-                }
-            ],
+        answer = llm.generate(
+            SYSTEM_PROMPT, f"Context:\n{context}\n\nQuestion: {req.query}"
         )
-    except anthropic.APIStatusError as exc:
-        raise HTTPException(
-            status_code=502, detail=f"Claude API error: {exc.message}"
-        ) from exc
-    except anthropic.APIConnectionError as exc:
-        raise HTTPException(
-            status_code=503, detail="Could not reach the Claude API"
-        ) from exc
-
-    answer = next((b.text for b in response.content if b.type == "text"), "")
+    except llm.LLMError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     retrieved = [
         {
